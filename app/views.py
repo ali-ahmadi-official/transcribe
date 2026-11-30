@@ -24,9 +24,9 @@ from django.template.defaultfilters import linebreaks_filter
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
+from . import radiology_ai
 from .models import Transcription
 from .whisper_loader import get_model
-from .llm_loader import get_llm
 
 User = get_user_model()
 
@@ -36,6 +36,10 @@ TRANSCRIBE_LOCK = threading.Lock()
 TMP_DIR = Path(settings.MEDIA_ROOT) / 'tmp_uploads'
 ALLOWED_EXT = {'.mp3', '.wav', '.m4a', '.ogg', '.oga', '.opus', '.aac',
                '.flac', '.webm', '.mp4', '.wma', '.amr'}
+
+# بیشتر از این رد می‌شود، «بریده» نمی‌شود (بریدن یعنی حذف بی‌صدای یافته)
+MAX_TEXT_CHARS = 8000
+MAX_PROMPT_CHARS = 2000
 
 
 ALLOWED_TAGS = {'p', 'br', 'b', 'strong', 'i', 'em', 'u', 'ul', 'ol', 'li',
@@ -62,22 +66,6 @@ LANGS = {
     },
 }
 DEFAULT_LANG = 'fa'
-
-SYSTEM_PROMPT = """You are a medical reporting assistant for physicians and radiologists.
-You receive a text that is either the doctor's dictated findings, or a short request
-(for example "ultrasound report, fatty liver grade 1"), optionally followed by extra
-instructions from the doctor. Write a complete, professional medical report.
-
-Rules:
-- Write in {language_name}. Keep standard medical terms (MRI, CT, T1, T2, FLAIR, DWI, ADC, IV Contrast, ...) in English.
-- Use only findings that the doctor stated or that are directly implied by the requested report type.
-  Never invent measurements, sizes, dates or patient data. If a needed value is missing, write "____".
-- Structure: title (h2), Technique, Findings (bullet list), Impression (numbered list).
-- Output ONLY HTML using these tags: h2, h3, p, ul, ol, li, strong, em, br.
-  No markdown, no code fences, no text before or after the report.
-- Formal and concise tone."""
-
-LANG_NAMES = {'fa': 'Persian (Farsi)', 'en': 'English'}
 
 
 # ------------------------- sanitizer ---------------------------------
@@ -224,31 +212,23 @@ def _process(job_id):
 
 def _generate(job_id, text, doctor_prompt):
     try:
+        with JOBS_LOCK:
+            lang = JOBS[job_id]['language']
         with TRANSCRIBE_LOCK:
-            with JOBS_LOCK:
-                lang = JOBS[job_id]['language']
-            html = generate_report(text, lang, doctor_prompt)
-        if '<' not in html:
-            html = linebreaks_filter(html, autoescape=True)
-        _update_job(job_id, ai_status='done', report_html=sanitize_html(html))
+            res = radiology_ai.run(text, lang, doctor_prompt)
+
+        if res.get('clarification'):
+            _update_job(job_id, ai_status='failed',
+                        ai_error='نیاز به توضیح بیشتر: ' + res['clarification'])
+            return
+        _update_job(
+            job_id, ai_status='done',
+            report_html=sanitize_html(radiology_ai.report_to_html(res['report'])),
+            review_items=res.get('review_items', []),
+            corrected_transcript=res.get('corrected_transcript', ''),
+        )
     except Exception as e:
         _update_job(job_id, ai_status='failed', ai_error=str(e))
-
-
-def generate_report(text, language, doctor_prompt=''):
-    system = SYSTEM_PROMPT.format(language_name=LANG_NAMES.get(language, 'Persian (Farsi)'))
-    user = f"Text:\n{text}"
-    if doctor_prompt.strip():
-        user += f"\n\nDoctor's extra instructions:\n{doctor_prompt.strip()}"
-
-    out = get_llm().create_chat_completion(
-        messages=[{'role': 'system', 'content': system},
-                  {'role': 'user', 'content': user}],
-        temperature=0.2,
-        max_tokens=1500,
-    )
-    html = out['choices'][0]['message']['content'].strip()
-    return re.sub(r'^```(?:html)?\s*|\s*```$', '', html)
 
 
 # ------------------------- protected audio ---------------------------
@@ -357,6 +337,7 @@ def upload_audio(request):
             'patient_name': patient_name,
             'patient_national_id': patient_nid,
             'report_html': '', 'ai_status': '', 'ai_error': '',
+            'review_items': [], 'corrected_transcript': '',
         }
     threading.Thread(target=_process, args=(job_id,), daemon=True).start()
     return JsonResponse({'id': job_id, 'status': 'pending'})
@@ -392,6 +373,7 @@ def result(request, job_id):
         'content_html': content_html,
         'is_ai': is_ai,
         'has_report': has_report,
+        'review_items': job.get('review_items', []),
         'can_edit': True,
         'is_owner': True,
         'save_url': reverse('save_result', args=[job_id]),
@@ -518,10 +500,16 @@ def start_report(request, job_id):
         body = json.loads(request.body)
     except (ValueError, AttributeError):
         return JsonResponse({'error': 'درخواست نامعتبر'}, status=400)
-    text = (body.get('text') or '').strip()[:5000]
-    doctor_prompt = (body.get('prompt') or '').strip()[:2000]
+    text = (body.get('text') or '').strip()
+    doctor_prompt = (body.get('prompt') or '').strip()
     if not text:
         return JsonResponse({'error': 'متنی برای ارسال وجود ندارد'}, status=400)
+    if len(text) > MAX_TEXT_CHARS:
+        return JsonResponse(
+            {'error': f'متن بیش از حد طولانی است (حداکثر {MAX_TEXT_CHARS} نویسه)'}, status=400)
+    if len(doctor_prompt) > MAX_PROMPT_CHARS:
+        return JsonResponse(
+            {'error': f'دستور پزشک بیش از حد طولانی است (حداکثر {MAX_PROMPT_CHARS} نویسه)'}, status=400)
 
     with JOBS_LOCK:
         job = JOBS.get(key)
@@ -535,6 +523,8 @@ def start_report(request, job_id):
     threading.Thread(target=_generate, args=(key, text, doctor_prompt), daemon=True).start()
     return JsonResponse({'status': 'generating'})
 
+
+# ------------------------- مدیریت پزشکان (فقط ادمین) -------------------
 USERNAME_RE = re.compile(r'^[\w.@+-]{3,150}$')
 
 

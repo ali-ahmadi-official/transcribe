@@ -440,6 +440,7 @@
 
 {% block content %}
 <div class="card">
+    {% if mode == 'job' and review_items %}{% include '_review_items.html' %}{% endif %}
     <div class="head no-print">
         <h1>{{ title }}</h1>
         <div class="badges">

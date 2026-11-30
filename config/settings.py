@@ -139,6 +139,9 @@ MAILERS = {
 
 LLM_MODEL_PATH = BASE_DIR / 'models' / 'qwen2.5-1.5b-instruct-q4_k_m.gguf'
 
+LLM_MAX_TOKENS = 1500
+LLM_N_CTX = 6144
+
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'index'
 LOGOUT_REDIRECT_URL = 'login'

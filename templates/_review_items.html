@@ -1,0 +1,56 @@
+<div class="review-box no-print">
+    <style>
+        .review-box {
+            margin: 0 0 18px;
+            padding: 14px 16px;
+            border: 1px solid #f3d9a4;
+            border-right: 4px solid #e0a100;
+            border-radius: 12px;
+            background: #fffaf0;
+        }
+
+        .review-box h2 {
+            margin: 0 0 4px;
+            font-size: 15px;
+            color: #8a5a00;
+        }
+
+        .review-box .sub {
+            margin-bottom: 10px;
+            font-size: 13px;
+        }
+
+        .review-box ul {
+            margin: 0;
+            padding: 0 18px 0 0;
+        }
+
+        .review-box li {
+            margin-bottom: 10px;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+
+        .review-box .src {
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .review-box .q {
+            color: var(--primary-dark);
+            font-size: 13px;
+        }
+    </style>
+    <h2>⚠️ موارد نیازمند بررسی پزشک</h2>
+    <div class="sub">مدل در این موارد حدس نزده و تصمیم را به شما سپرده است. قبل از ذخیره بررسی کنید.</div>
+    <ul>
+        {% for it in review_items %}
+        <li>
+            <strong>{{ it.issue }}</strong>
+            {% if it.source_text %}<div class="src">متن مرتبط: «{{ it.source_text }}»</div>{% endif %}
+            {% if it.reason %}<div class="src">{{ it.reason }}</div>{% endif %}
+            {% if it.question %}<div class="q">❓ {{ it.question }}</div>{% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+</div>
